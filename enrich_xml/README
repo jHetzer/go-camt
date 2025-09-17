@@ -1,0 +1,17 @@
+Mapping from:
+https://www.iso20022.org/advanced-search#q=ISO20022_MDRPart2_BankToCustomerCashManagement&f-swift_iso_document_type=MDR%20Part%202
+
+
+Data Manipulation / CSV Creation
+
+Search: (.*) (\w+ <\w+>)(.*)
+Replace: ~\t$2
+
+Search: ^(?!~).+(\r\n)*
+Repalce: <empty>
+
+Search: ~\t
+Repalce <empty>
+
+Search: <whitespace>
+Repalce \t
