@@ -2,17 +2,22 @@ package main
 
 import (
 	"bufio"
+	"encoding/csv"
 	"flag"
 	"fmt"
 	"go/ast"
 	"go/format"
 	"go/parser"
 	"go/token"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
+
+	"golang.org/x/tools/go/packages"
 )
 
 //Credit to https://github.com/betacraft/easytags
@@ -35,6 +40,27 @@ type TagOpt struct {
 	Case string
 }
 
+var csvDataMap = make(map[string]string)
+
+func readCsvFile(filePath string) [][]string {
+	f, err := os.Open(filePath)
+	if err != nil {
+		log.Fatal("Unable to read input file "+filePath, err)
+	}
+	defer f.Close()
+
+	csvReader := csv.NewReader(f)
+	records, err := csvReader.ReadAll()
+	if err != nil {
+		log.Fatal("Unable to parse file as CSV for "+filePath, err)
+	}
+
+	for _, record := range records {
+		csvDataMap[record[0]] = record[1]
+	}
+	return records
+}
+
 func main() {
 	remove := flag.Bool("r", false, "removes all tags if none was provided")
 	flag.Parse()
@@ -42,6 +68,7 @@ func main() {
 	args := flag.Args()
 	var tags []*TagOpt
 
+	readCsvFile("./enrich_xml/XmlNameMapping.csv")
 	if len(args) < 1 {
 		fmt.Println(cmdUsage)
 		return
@@ -57,7 +84,7 @@ func main() {
 		}
 	}
 
-	if len(tags) == 0 && *remove == false {
+	if len(tags) == 0 && !*remove {
 		tags = append(tags, &TagOpt{defaultTag, defaultCase})
 	}
 	for _, arg := range args {
@@ -75,7 +102,12 @@ func main() {
 
 // GenerateTags generates snake case json tags so that you won't need to write them. Can be also extended to xml or sql tags
 func GenerateTags(fileName string, tags []*TagOpt, remove bool) {
-	fset := token.NewFileSet() // positions are relative to fset
+
+	loadConfig := new(packages.Config)
+	//loadConfig.Mode = packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo
+	loadConfig.Fset = token.NewFileSet()
+	fset := loadConfig.Fset
+	//token.NewFileSet() // positions are relative to fset
 	// Parse the file given in arguments
 	f, err := parser.ParseFile(fset, fileName, nil, parser.ParseComments)
 	if err != nil {
@@ -117,7 +149,20 @@ func parseTags(field *ast.Field, tags []*TagOpt) string {
 	for _, tag := range tags {
 		var value string
 		existingTagReg := regexp.MustCompile(fmt.Sprintf("%s:\"[^\"]+\"", tag.Tag))
+
+		propsReg := regexp.MustCompile(`(,\w+)`)
+		existingProps := propsReg.FindAllString(field.Tag.Value, -1)
+
 		existingTag := existingTagReg.FindString(field.Tag.Value)
+
+		extendJson := ""
+
+		if slices.Contains(existingProps, ",omitempty") {
+			extendJson = ",omitempty"
+			field.Type = &ast.StarExpr{
+				X: field.Type,
+			}
+		}
 		if existingTag == "" {
 			var name string
 			switch tag.Case {
@@ -130,12 +175,17 @@ func parseTags(field *ast.Field, tags []*TagOpt) string {
 			default:
 				fmt.Printf("Unknown case option %s", tag.Case)
 			}
-			value = fmt.Sprintf("%s:\"%s\"", tag.Tag, name)
+
+			value = fmt.Sprintf("%s:\"%s%s\"", tag.Tag, name, extendJson)
 			tagValues = append(tagValues, value)
 		}
 
 	}
-	updatedTags := strings.Fields(strings.Trim(field.Tag.Value, "`"))
+
+	urnReplace := `urn:[A-Za-z0-9][A-Za-z0-9-]{0,31}:([A-Za-z0-9()+,\-.:=@;$_!*']|%[0-9A-Fa-f]{2})+\s`
+	var re = regexp.MustCompile(urnReplace)
+	tagValue := re.ReplaceAllString(field.Tag.Value, ``)
+	updatedTags := strings.Fields(strings.Trim(tagValue, "`"))
 
 	if len(tagValues) > 0 {
 		updatedTags = append(updatedTags, tagValues...)
@@ -164,6 +214,13 @@ func processTags(x *ast.StructType, tags []*TagOpt, remove bool) {
 			field.Tag = &ast.BasicLit{}
 			field.Tag.ValuePos = field.Type.Pos() + 1
 			field.Tag.Kind = token.STRING
+		}
+
+		for idx, name := range field.Names {
+			xmlInfo := csvDataMap["<"+name.Name+">"]
+			if xmlInfo != "" {
+				field.Names[idx].Name = xmlInfo
+			}
 		}
 
 		newTags := parseTags(field, tags)
